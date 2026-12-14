@@ -63,7 +63,7 @@ class AgentSwarmOverlay {
         timer: Math.floor(Math.random() * 25)
       });
     }
-    this.enabled = true;
+    this.enabled = false;
     this.ripples = [];
   }
   setTargetsAround(cx, cy, rx, ry) {
@@ -337,6 +337,7 @@ function loop() {
     ctx.beginPath(); ctx.arc(sp.x, sp.y, 3, 0, Math.PI * 2); ctx.fill();
   }
 
+  if (Math.random() < 0.045) { const idle = notes.filter(x => !x.feeding); if (idle.length > 0) shredNote(idle[0]); }
   swarm.step(W, H, () => {
     const idle = notes.filter(x => !x.feeding);
     if (idle.length > 0) {
