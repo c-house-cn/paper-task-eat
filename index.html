@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>桌面解压碎纸机与周报神器 · paper-task-eat</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; user-select:none; font-family:"Microsoft YaHei",sans-serif; }
+  body { background:#090C14; color:#fff; overflow:hidden; }
+  canvas { display:block; width:100vw; height:100vh; }
+  .hud {
+    position:fixed; top:18px; right:22px; display:flex; gap:10px; z-index:10;
+  }
+  .btn {
+    padding:9px 16px; border-radius:10px; border:1px solid rgba(255,184,0,0.45);
+    background:rgba(20,26,42,0.9); color:#FDE047; font-weight:800; font-size:13px; cursor:pointer;
+  }
+  .btn.primary { background:linear-gradient(135deg,#F59E0B,#EF4444); color:#fff; border:none; }
+  .modal {
+    position:fixed; top:50%; left:50%; transform:translate(-50%,-50%) scale(0.9);
+    width:540px; padding:24px; border-radius:18px; background:rgba(15,23,42,0.96);
+    border:2px solid #10B981; box-shadow:0 24px 70px rgba(0,0,0,0.8);
+    display:none; z-index:20;
+  }
+  .modal.show { display:block; transform:translate(-50%,-50%) scale(1); }
+  .modal h3 { color:#34D399; margin-bottom:12px; font-size:18px; }
+  .modal pre { white-space:pre-wrap; font-size:13px; line-height:1.7; color:#E2E8F0; background:#090D16; padding:14px; border-radius:10px; }
+</style>
+</head>
+<body>
+<div class="hud">
+  <button class="btn" onclick="spawnBatch()">➕ 补充待办便签</button>
+  <button class="btn primary" onclick="toggleReport()">📄 碎纸汇总一键吐周报</button>
+</div>
+<div id="reportModal" class="modal">
+  <h3>✅ 本周粉碎待办 · 自动生成结构化周报</h3>
+  <pre id="reportBody"></pre>
+</div>
+<canvas id="c"></canvas>
+<script>
+
+// === Built-in 24-Agent CursorSwarm Visualization Engine ===
+class AgentSwarmOverlay {
+  constructor(roles, count = 22) {
+    this.roles = roles;
+    this.palette = [
+      '#FF3B6B', '#00E5FF', '#7CFF00', '#FFB800', '#B366FF',
+      '#FF6B2B', '#00FFA3', '#388BFF', '#FF47DA', '#FFE600'
+    ];
+    this.agents = [];
+    for (let k = 0; k < count; k++) {
+      const col = this.palette[k % this.palette.length];
+      const tag = String(k + 1).padStart(2, '0') + ' ' + roles[k % roles.length];
+      this.agents.push({
+        x: Math.random() * window.innerWidth,
+        y: Math.random() * window.innerHeight,
+        tx: Math.random() * window.innerWidth,
+        ty: Math.random() * window.innerHeight,
+        vx: 0, vy: 0,
+        color: col,
+        tag: tag,
+        speed: 0.08 + (k % 7) * 0.018,
+        clickPulse: 0,
+        timer: Math.floor(Math.random() * 25)
+      });
+    }
+    this.enabled = true;
+    this.ripples = [];
+  }
+  setTargetsAround(cx, cy, rx, ry) {
+    for (const a of this.agents) {
+      a.tx = cx + (Math.random() - 0.5) * 2 * rx;
+      a.ty = cy + (Math.random() - 0.5) * 2 * ry;
+    }
+  }
+  step(w, h, targetCallback) {
+    if (!this.enabled) return;
+    for (let idx = 0; idx < this.agents.length; idx++) {
+      const a = this.agents[idx];
+      a.timer--;
+      const dx = a.tx - a.x, dy = a.ty - a.y;
+      a.x += dx * a.speed;
+      a.y += dy * a.speed;
+      if (a.timer <= 0 || (dx * dx + dy * dy < 140)) {
+        a.clickPulse = 1.0;
+        this.ripples.push({ x: a.x, y: a.y, r: 3, alpha: 0.9, color: a.color });
+        if (targetCallback) {
+          const pt = targetCallback(idx, a, w, h);
+          if (pt) { a.tx = pt.x; a.ty = pt.y; }
+        } else {
+          a.tx = w * (0.12 + Math.random() * 0.76);
+          a.ty = h * (0.12 + Math.random() * 0.76);
+        }
+        a.timer = 14 + Math.floor(Math.random() * 26);
+      }
+      if (a.clickPulse > 0) a.clickPulse = Math.max(0, a.clickPulse - 0.08);
+    }
+    for (let r = this.ripples.length - 1; r >= 0; r--) {
+      this.ripples[r].r += 2.2;
+      this.ripples[r].alpha -= 0.055;
+      if (this.ripples[r].alpha <= 0) this.ripples.splice(r, 1);
+    }
+  }
+  draw(ctx) {
+    if (!this.enabled) return;
+    ctx.save();
+    // Cooperative laser mesh lines between nearby active cursors
+    ctx.lineWidth = 1.1;
+    for (let a = 0; a < this.agents.length; a += 2) {
+      const p1 = this.agents[a], p2 = this.agents[(a + 1) % this.agents.length];
+      const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+      if (dist < 340) {
+        ctx.strokeStyle = p1.color + '44';
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+    }
+    // Click ripples
+    for (const rp of this.ripples) {
+      ctx.strokeStyle = rp.color;
+      ctx.globalAlpha = Math.max(0, rp.alpha);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    // Draw crisp vector pointer + role pill badge
+    ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
+    for (const a of this.agents) {
+      const sc = 1.0 - a.clickPulse * 0.18;
+      ctx.save();
+      ctx.translate(a.x, a.y);
+      ctx.scale(sc, sc);
+      // Pointer triangle
+      ctx.fillStyle = a.color;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, 19);
+      ctx.lineTo(5.5, 14.5);
+      ctx.lineTo(10.5, 22);
+      ctx.lineTo(13.5, 20.2);
+      ctx.lineTo(8.5, 13);
+      ctx.lineTo(15, 13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Pill badge
+      const tw = ctx.measureText(a.tag).width + 14;
+      const bx = 14, by = 16;
+      ctx.fillStyle = 'rgba(12, 15, 24, 0.88)';
+      ctx.strokeStyle = a.color;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw, 22, 11);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(a.tag, bx + 7, by + 15);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+}
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = canvas.width = window.innerWidth, H = canvas.height = window.innerHeight;
+window.addEventListener('resize', () => { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; });
+
+const TASK_POOL = [
+  ['改完第8版甲方方案','#FEF08A'],['核对12月全渠道报销单','#BAE6FD'],
+  ['修复线上支付超时Bug','#FECDD3'],['整理双旦大促选品清单','#BBF7D0'],
+  ['交付年终述职PPT初稿','#E9D5FF'],['完成20条爆款视频剪辑','#FED7AA'],
+  ['对齐下周直播排期表','#A7F3D0'],['清洗4500条竞品调研库','#FDE68A']
+];
+
+const notes = [];
+const strips = [];
+const sparks = [];
+const shreddedLog = [];
+let shake = 0, shreddedCount = 0;
+
+function spawnBatch() {
+  for (let k = 0; k < 8; k++) {
+    const item = TASK_POOL[k % TASK_POOL.length];
+    notes.push({
+      title: item[0], col: item[1],
+      x: W * (0.14 + (k % 4) * 0.22),
+      y: 90 + Math.floor(k / 4) * 145,
+      feeding: false, progress: 0
+    });
+  }
+}
+spawnBatch();
+
+const swarm = new AgentSwarmOverlay(['抓取便签','投喂粉碎','工时归档','周报提炼','火花清理','绩效统计'], 16);
+
+function shredNote(n) {
+  if (n.feeding) return;
+  n.feeding = true;
+}
+
+function toggleReport() {
+  const m = document.getElementById('reportModal');
+  const list = (shreddedLog.length ? shreddedLog.slice(-6) : TASK_POOL.slice(0,5).map(x=>x[0]));
+  document.getElementById('reportBody').textContent =
+    `【本周核心完成事项（累计粉碎闭环 ${Math.max(shreddedCount, 6)} 项）】\n` +
+    list.map((t, idx) => `${idx+1}. ✅ 已闭环：${t}（按期率 100%）`).join('\n') +
+    `\n\n【下周重点推进】\n• 持续扩大自动化流水线产能，保持零积压工位状态。`;
+  m.classList.toggle('show');
+}
+
+// Auto trigger weekly report card flash periodically
+setInterval(() => {
+  if (notes.length < 3) spawnBatch();
+}, 3000);
+
+function loop() {
+  if (shake > 0) shake *= 0.85;
+  const sx = (Math.random() - 0.5) * shake, sy = (Math.random() - 0.5) * shake;
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.fillStyle = '#090C14';
+  ctx.fillRect(-20, -20, W+40, H+40);
+
+  const slotX = W * 0.5, slotY = H * 0.63, slotW = 420;
+
+  // Move notes being fed into shredder jaws
+  for (let idx = notes.length - 1; idx >= 0; idx--) {
+    const n = notes[idx];
+    if (n.feeding) {
+      n.x += (slotX - n.x) * 0.16;
+      n.y += (slotY - 20 - n.y) * 0.14;
+      if (Math.abs(n.y - (slotY - 20)) < 28) {
+        n.progress += 0.075;
+        shake = 9;
+        // Emit paper strips & metallic sparks!
+        for (let s = 0; s < 3; s++) {
+          strips.push({
+            x: slotX - 95 + Math.random() * 190,
+            y: slotY + 52,
+            vx: (Math.random() - 0.5) * 2.5,
+            vy: 4 + Math.random() * 5,
+            col: n.col, rot: (Math.random() - 0.5) * 0.4, life: 1
+          });
+          sparks.push({
+            x: slotX - 110 + Math.random() * 220, y: slotY + 8,
+            vx: (Math.random() - 0.5) * 10, vy: -2 - Math.random() * 7,
+            life: 1
+          });
+        }
+        if (n.progress >= 1) {
+          shreddedCount++;
+          shreddedLog.push(n.title);
+          notes.splice(idx, 1);
+          continue;
+        }
+      }
+    }
+    // Draw sticky note (clipped above slotY when shredding)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, slotY + 6);
+    ctx.clip();
+    const ny = n.y + n.progress * 115;
+    ctx.fillStyle = n.col;
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.roundRect(n.x - 88, ny - 54, 176, 108, 10);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 14px "Microsoft YaHei"';
+    ctx.textAlign = 'center';
+    ctx.fillText('📌 待办任务', n.x, ny - 20);
+    ctx.font = 'bold 13px "Microsoft YaHei"';
+    ctx.fillText(n.title, n.x, ny + 10);
+    ctx.fillStyle = '#475569';
+    ctx.font = '11px "Microsoft YaHei"';
+    ctx.fillText(n.feeding ? '🔥 正在粉碎闭环...' : '拖入碎纸机粉碎', n.x, ny + 36);
+    ctx.restore();
+  }
+
+  // Paper strips falling underneath shredder
+  for (let k = strips.length - 1; k >= 0; k--) {
+    const st = strips[k];
+    st.x += st.vx; st.y += st.vy; st.life -= 0.018;
+    if (st.y > H || st.life <= 0) { strips.splice(k, 1); continue; }
+    ctx.save();
+    ctx.translate(st.x, st.y);
+    ctx.rotate(st.rot);
+    ctx.globalAlpha = st.life;
+    ctx.fillStyle = st.col;
+    ctx.fillRect(-4, -18, 8, 36);
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+
+  // Heavy Brushed-Titanium Shredder Machine Body
+  const grad = ctx.createLinearGradient(slotX - slotW/2, slotY - 20, slotX - slotW/2, slotY + 120);
+  grad.addColorStop(0, '#334155');
+  grad.addColorStop(0.5, '#1E293B');
+  grad.addColorStop(1, '#0F172A');
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = '#64748B';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(slotX - slotW/2, slotY - 12, slotW, 112, 20);
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing toothed jaws slot
+  ctx.fillStyle = '#020617';
+  ctx.fillRect(slotX - slotW*0.42, slotY + 2, slotW*0.84, 18);
+  ctx.fillStyle = '#F59E0B';
+  for (let gx = slotX - slotW*0.4; gx < slotX + slotW*0.4; gx += 16) {
+    ctx.fillRect(gx, slotY + 4, 8, 5);
+    ctx.fillRect(gx + 4, slotY + 13, 8, 5);
+  }
+  ctx.fillStyle = '#38BDF8';
+  ctx.font = 'bold 14px "Microsoft YaHei"';
+  ctx.textAlign = 'center';
+  ctx.fillText(`⚙️ 重工待办粉碎机 · 已粉碎闭环 ${shreddedCount} 项任务`, slotX, slotY + 58);
+
+  // Sparks
+  for (let k = sparks.length - 1; k >= 0; k--) {
+    const sp = sparks[k];
+    sp.x += sp.vx; sp.y += sp.vy; sp.vy += 0.35; sp.life -= 0.05;
+    if (sp.life <= 0) { sparks.splice(k, 1); continue; }
+    ctx.fillStyle = `rgba(255, 180, 30, ${sp.life})`;
+    ctx.beginPath(); ctx.arc(sp.x, sp.y, 3, 0, Math.PI * 2); ctx.fill();
+  }
+
+  swarm.step(W, H, () => {
+    const idle = notes.filter(x => !x.feeding);
+    if (idle.length > 0) {
+      const pick = idle[Math.floor(Math.random() * idle.length)];
+      if (Math.random() < 0.45) shredNote(pick);
+      return { x: pick.x, y: pick.y };
+    }
+    return { x: slotX + (Math.random()-0.5)*220, y: slotY };
+  });
+  swarm.draw(ctx);
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
